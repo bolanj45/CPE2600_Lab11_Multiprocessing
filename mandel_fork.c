@@ -1,7 +1,7 @@
 /**
  * File: mandel_fork.c
  * Brief: Program the creates mandelbrot images that will be stitched together into a movie
- * 	using a number processes to attempt to speed up / increase the efficency of the image generation code.
+ * 	using a number processes and threads to attempt to speed up / increase the efficency of the image generation code.
  * 	exact speed-up results can be found in the README.md file.
  * Note: mandel.c was the base code for this program
  * Author: Julian Bolan
@@ -31,17 +31,19 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <stdbool.h>
+#include <pthread.h>
 
 // local routines
 static int iteration_to_color( int i, int max );
 static int iterations_at_point( double x, double y, int max );
 static void compute_image( imgRawImage *img, double xmin, double xmax,
-									double ymin, double ymax, int max );
+									double ymin, double ymax, int max, int threadIndex, int numThreads);
 
-static void generateFrame(imageSpecs* image, int i);
+static void generateFrame(imageSpecs* image, int i, int numThreads);
 // static void configureImage(int argc, char* argv[]);
 static void configureImage(imageSpecs* image);
-
+static void* compute_image_wrapper(void* arg); // pthread_arg_struct
 
 static void show_help();
 
@@ -49,24 +51,78 @@ static void show_help();
 
 int main( int argc, char *argv[] )
 {
+	// IGNORE
+
 	// CHANGE TO POINTERS if need be
     // char c;
+
+	// IGNORE END
 
 	// These are the default configuration values used
 	// if no command line arguments are given.
 
+	if (argc > 6) { // subject to change // 6 in case user adds -h to cmd line instead of just entering alone
+		// getopt will handle invalid options
+		perror("Too many arguments\n");
+		exit(1);
+	}
+
+	bool specifiedChildrenNum = false;
+	bool specifiedThreadNum = false;
+	int numThreads = 1;
+	int childCount = 1;
 	char c;
-	while ((c = getopt(argc, argv, "h")) != -1) {
-		if (c == 'h') {
-			show_help();
-			exit(1);
-		}
-		// switch(c) {
-		// 	case 'h':
-		// 	showhelp();
-		// 	exit(1);
-		// 	break;
+
+	while ((c = getopt(argc, argv, "ht:p:")) != -1) {
+		// if (c == 'h') {
+		// 	show_help();
+		// 	exit(0);
 		// }
+		switch (c) 
+		{
+			case 'h':
+
+				show_help(); // mention flags
+				exit(0);
+				break;
+			
+			case 'p': 
+			
+				char* end; 
+				errno = 0;
+		
+				int childCountTemp = strtol(optarg, &end, 10);
+				if (end != optarg && *end == '\0') {
+					childCount = childCountTemp;
+					specifiedChildrenNum = true;
+					// printf("childCount %d\n", childCount); // for testing
+				} else {
+					perror("Specified value for number of children is not a number\n");
+					exit(1);
+				}
+				break;
+				
+			case 't': 
+
+				char* end2;
+				errno = 0;
+
+				int numThreadsTemp = strtol(optarg, &end2, 10);
+				if (end2 != optarg && *end2 == '\0') {
+					if (numThreadsTemp <= 20) {
+						numThreads = numThreadsTemp;
+						specifiedThreadNum = true;
+						// printf("numThreads %d\n", numThreads); // for testing
+					} else {
+						perror("Enter between 1 and 20 for thread count\n");
+						exit(1);
+					}
+				} else {
+					perror("Specified value for number of threads is invalid\n");
+					exit(1);
+				}
+				break;
+		}
 	}
 
 	imageSpecs* image = calloc(50, sizeof(*image));
@@ -91,26 +147,34 @@ int main( int argc, char *argv[] )
 	// 	exit(1);
 	// }
 
-	char* end;
-	errno = 0;
-	int childCount = 1;
-	int childCountTemp;
-	if (argc > 2) { // subject to change
-		perror("Too many arguments\n");
-		exit(1);
+	// char* end;
+	// errno = 0;
+	// int childCount = 1;
+	// int childCountTemp;
+	// if (argc > 2) { // subject to change
+	// 	perror("Too many arguments\n");
+	// 	exit(1);
+	// }
+
+	// if (argc > 1) { // could check for datatype size limits
+	// 	// using > 1 since argument number is subject to change
+	// 	childCountTemp = strtol(argv[1], &end, 10);
+	// 	if (end != argv[1] && *end == '\0') {
+	// 		childCount = childCountTemp;
+	// 	} else {
+	// 		perror("Specified value for number of children is not a number\n");
+	// 		exit(1);
+	// 	}
+	// } else {
+	// 	printf("No amount of children specified, using default value of 1\n");
+	// }
+
+	if (!specifiedChildrenNum) {
+		printf("No amount of children specified, using default value of 1\n");
 	}
 
-	if (argc > 1) { // could check for datatype size limits
-		// using > 1 since argument number is subject to change
-		childCountTemp = strtol(argv[1], &end, 10);
-		if (end != argv[1] && *end == '\0') {
-			childCount = childCountTemp;
-		} else {
-			perror("Specified value for number of children is not a number\n");
-			exit(1);
-		}
-	} else {
-		printf("No amount of children specified, using default value of 1\n");
+	if (!specifiedThreadNum) {
+		printf("No amount of threads specified, using default value of 1\n");
 	}
 
     const int max_child_count = childCount; // can predfine for testing
@@ -122,7 +186,7 @@ int main( int argc, char *argv[] )
         pid_t p = fork(); // parent will create child here
 
         if (p == 0) { // if we are the child, generate frame f
-            generateFrame(image, f); // ignore: replace args with proper args
+            generateFrame(image, f, numThreads); // ignore: replace args with proper args
             exit(0); // child exits successfuly
 
         } else if (p > 0) { // if parent, wait on child / children to finish, then after loop ends, create more children to continue processing frames
@@ -185,18 +249,22 @@ Compute an entire Mandelbrot image, writing each point to the given bitmap.
 Scale the image to the range (xmin-xmax,ymin-ymax), limiting iterations to "max"
 */
 
-void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, double ymax, int max )
+void compute_image(imgRawImage* img, double xmin, double xmax, double ymin, double ymax, int max, int threadIndex, int numThreads)
 {
 	int i,j;
 
-	int width = img->width;
-	int height = img->height;
+	int width = img->width; 
+	int height = img->height; // will determine the number of rows
 
 	// For every pixel in the image...
+	int t = threadIndex; // which thread is running? Determines which image strip to produce 
+	int start = t * height / numThreads; // determines the size of the horizontal strip of the image and the end point via mult by threadIndex
+	int end = (t + 1) * height / numThreads; // height divided by numThreads determines gives the size of a horizontal strip of the image
+	// (t + 1) will determine the end point for which strip t starting at 0
 
-	for(j=0;j<height;j++) {
+	for(j = start; j < end; j++) { // runs how many rows and the determined rows (start index and end index) 
 
-		for(i=0;i<width;i++) {
+		for(i = 0; i < width; i++) { 
 
 			// Determine the point in x,y space for that pixel.
 			double x = xmin + i*(xmax-xmin)/width;
@@ -286,7 +354,7 @@ void configureImage(imageSpecs* image) { // use NUM_FRAMES for frame count
 	for (int f = 0; f < NUM_FRAMES; f++) {
 		// Calculate y scale based on x scale (settable) and image sizes in X and Y (settable)
 		// yscale = image[f].xscale / image[f].image_width * image[f].image_height;
-		snprintf(name, sizeof(name), "mandel%02d.jpg\n", f); // creating jpg names
+		snprintf(name, sizeof(name), "mandel%02d.jpg", f); // creating jpg names // removed \n at end
 		
 		printf("mandel%02d.jpg", f); // for debugging
 
@@ -306,7 +374,7 @@ void configureImage(imageSpecs* image) { // use NUM_FRAMES for frame count
 	}
 }
 
-void generateFrame(imageSpecs* image, int i) {
+void generateFrame(imageSpecs* image, int i, int numThreads) {
     // Display the configuration of the image.
 
     // // Calculate y scale based on x scale (settable) and image sizes in X and Y (settable)
@@ -320,13 +388,95 @@ void generateFrame(imageSpecs* image, int i) {
 	// Fill it with a black
 	setImageCOLOR(img,0);
 
+	// define numThreads
+
 	// Compute the Mandelbrot image
-	compute_image(img,image[i].xcenter-image[i].xscale/2,image[i].xcenter+image[i].xscale/2,image[i].ycenter-image[i].yscale/2,image[i].ycenter+image[i].yscale/2,image[i].max);
+	pthread_t pthreadID[20]; // program can use up to 20 pthreads (saving up to 20 pthread_t)
+
+	// IGNORE
+
+	// pthread_arg_struct* pthread_args[20] = calloc(20, sizeof(*pthread_arg_struct)); // not needed?
+	// if (pthread_args == NULL) {
+	// 	perror("couldn't allocate memory for pthread_args[20]\n");
+	// 	exit(1);
+	// }
+
+	// image[i].imageFrac = (double) 1 / numThreads;
+
+	// IGNORE END
+
+	image[i].img = img; // or see in function option. // setting raw image
+	
+	// IGNORE
+
+	// image[i].imgIndex = i; // which image am I producing?  also can be used for the thread index which is used for which thread is 
+	// currently running and should generate which portion of the image since the i values are the same for what is needed
+
+	// IGNORE END
+
+	image_Thread* imageThread = calloc(numThreads, sizeof(image_Thread));
+	if (imageThread == NULL) {
+		perror("Couln't allocate memory for imageThread pointer\n");
+		exit(1);
+	}
+	for (int j = 0; j < numThreads; j++) {
+		// pthread_args[i].imageFrac = (1 + i)/numThreads;
+		// pthread_args[i].xmin = 
+		// image[i].imageFrac = (double) 1 / numThreads;
+		// image[i].img = img; // or see in function option.
+		// image[i].imgIndex = i; // which image am I producing?  also can be used for the thread index which is used for which thread is 
+		// // currently running and should generate which portion of the image since the i values are the same for what is needed
+		
+		
+		imageThread[j].image = &image[i]; // setting image
+		imageThread[j].threadIndex = j;
+		imageThread[j].numThreads = numThreads;
+		// imageThread[j].imageIndex = i;
+		pthreadID[j] = pthread_self();
+		pthread_create(&pthreadID[j], NULL, compute_image_wrapper, &imageThread[j]); // *pthreadID, pthread settings, function name, function args via struct
+	}
+
+	// compute_image(img,image[i].xcenter-image[i].xscale/2,image[i].xcenter+image[i].xscale/2,image[i].ycenter-image[i].yscale/2,image[i].ycenter+image[i].yscale/2,image[i].max);
+	
+	for (int i = 0; i < numThreads; i++) {
+		pthread_join(pthreadID[i], NULL); // finish // pthread_t pthreadID, void **retval
+	}
+
+	// free(pthread_arg_struct); // not needed?
 
 	// Save the image in the stated file.
 	storeJpegImageFile(img,image[i].outfile);
 
 	// free the mallocs
 	freeRawImage(img);
+	free(imageThread);
+}
+
+void* compute_image_wrapper(void* arg) {
+
+	// Ignore
+
+	// pthread_arg_struct *pthread_args = arg;
+	// imgRawImage* img = 
+	// int i = pthread_arg_struct.imageIndex;
+	// xcenter = 
+
+	// alternate method for raw image
+	// // Create a raw image of the appropriate size.
+	// imgRawImage* img = initRawImage(image[i].image_width,image[i].image_height);
+	// imageSpecs* image = arg;
+	// imgRawImage* img = image->img; // rawImage // always the same so use first index
+	// // int i = image->imgIndex; 
+	// int threadIndex = image->threadIndex;
+	// compute_image(img,image[i].xcenter-image[i].xscale/2,image[i].xcenter+image[i].xscale/2,image[i].ycenter-image[i].yscale/2,image[i].ycenter+image[i].yscale/2,image[i].max, image[i].imageFrac, threadIndex);
+
+	// Ignore end
+
+	image_Thread* imageThread = arg;
+	// int i = imageThread->imageIndex;
+	imgRawImage* img = imageThread->image->img;
+	imageSpecs* image = imageThread->image;
+	compute_image(img,image->xcenter-image->xscale/2,image->xcenter+image->xscale/2,image->ycenter-image->yscale/2,image->ycenter+image->yscale/2,image->max, imageThread->threadIndex, imageThread->numThreads);
+	return NULL;
 }
 

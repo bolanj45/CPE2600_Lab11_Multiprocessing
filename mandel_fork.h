@@ -20,5 +20,29 @@ typedef struct {
     int image_width;
     int image_height;
     int max;
+    // double imageFrac;
+    imgRawImage* img;
+    // int imgIndex; // unneeded?
+    // int threadIndex;
 } imageSpecs;
+
+typedef struct {
+    
+    imageSpecs* image;
+    int threadIndex;
+    int numThreads;
+    // int imageIndex;
+} image_Thread;
+
+
+// typedef struct { // contains pthread args for compute_image()
+//     imgRawImage* img;
+//     double xmin;
+//     double xmax;
+//     double ymin;
+//     double ymax;
+//     int max;
+//     int imageFrac;
+//     int imageIndex; // which image
+// } pthread_arg_struct
 #endif
